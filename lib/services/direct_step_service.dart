@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'steps_sync_service.dart';
 
 /// Service that provides direct access to step counter sensor
 /// without requiring Health Connect or Samsung Health.
@@ -11,6 +12,29 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Uses Android's hardware Step Counter sensor (TYPE_STEP_COUNTER)
 /// which provides cumulative steps since device boot.
 class DirectStepService {
+  static DateTime? _lastRecovery;
+
+  Future<void> _recoverHistory() async {
+    final now = DateTime.now();
+    final last = _lastRecovery;
+    if (last != null &&
+        now.day == last.day &&
+        now.difference(last) < const Duration(minutes: 15)) {
+      return;
+    }
+    _lastRecovery = now;
+    try {
+      final days = await _channel
+          .invokeMapMethod<String, int>('recoverStepHistory')
+          .timeout(const Duration(seconds: 4));
+      if (days != null) {
+        unawaited(StepsSyncService().syncCompletedDays(days, now));
+      }
+    } catch (_) {
+      _lastRecovery = null;
+    }
+  }
+
   DirectStepService() {
     _channel.setMethodCallHandler(_handleMethodCall);
   }
@@ -22,7 +46,6 @@ class DirectStepService {
   StreamController<int>? _stepStreamController;
   Stream<int>? _stepStream;
 
-  int? _lastStepCount;
   int? _baselineStepCount;
   DateTime? _baselineDate;
 
@@ -197,16 +220,6 @@ class DirectStepService {
       return 0;
     }
 
-    // Try native background-calculated daily steps first so day rollover works
-    // even when the app was not opened at midnight.
-    int? nativeToday;
-    try {
-      nativeToday = await _channel.invokeMethod<int>('getTodayStepCount');
-      _lastNativeTodaySteps = nativeToday;
-    } catch (_) {
-      // Fallback to baseline-based computation below.
-    }
-
     // Load baseline from storage first
     await _loadBaseline();
 
@@ -216,6 +229,15 @@ class DirectStepService {
       throw StepCounterException(
         'Activity recognition permission is required to read step counts.',
       );
+    }
+
+    await _recoverHistory();
+    int? nativeToday;
+    try {
+      nativeToday = await _channel.invokeMethod<int>('getTodayStepCount');
+      _lastNativeTodaySteps = nativeToday;
+    } catch (_) {
+      // Fallback to baseline-based computation below.
     }
 
     // Get current count - wait a bit for sensor to initialize if needed
@@ -250,7 +272,6 @@ class DirectStepService {
       // because we'll track steps from this point forward
       _baselineStepCount = currentCount;
       _baselineDate = today;
-      _lastStepCount = currentCount;
       await _saveBaseline(); // Persist the baseline
       // Start at 0 from the current baseline unless native already has a known
       // positive value for today (for example from background tracking).
@@ -270,7 +291,6 @@ class DirectStepService {
     // Calculate today's steps from baseline
     if (_baselineStepCount != null && _baselineStepCount! > 0) {
       final todaySteps = currentCount - _baselineStepCount!;
-      _lastStepCount = currentCount;
       final computed = todaySteps > 0 ? todaySteps : 0;
       _lastComputedTodaySteps = computed;
       // Use the higher of the in-app computed value and the background service
@@ -287,7 +307,6 @@ class DirectStepService {
     // This handles the case where baseline wasn't loaded properly
     _baselineStepCount = currentCount;
     _baselineDate = today;
-    _lastStepCount = currentCount;
     await _saveBaseline();
     if (nativeToday != null && nativeToday >= 0) {
       _lastComputedTodaySteps = 0;
@@ -319,7 +338,6 @@ class DirectStepService {
       final today = DateTime(now.year, now.month, now.day);
       _baselineStepCount = currentCount;
       _baselineDate = today;
-      _lastStepCount = currentCount;
       await _saveBaseline();
     }
   }
@@ -380,7 +398,6 @@ class DirectStepService {
     switch (call.method) {
       case 'onStepCountUpdate':
         final stepCount = call.arguments as int;
-        _lastStepCount = stepCount;
         _stepStreamController?.add(stepCount);
         break;
       default:

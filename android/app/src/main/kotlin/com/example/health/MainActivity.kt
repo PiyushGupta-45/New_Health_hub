@@ -86,6 +86,14 @@ class MainActivity : FlutterFragmentActivity(), SensorEventListener {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "recoverStepHistory" -> {
+                    if (canStartHealthForegroundService()) {
+                        startStepCounterServiceIfPossible()
+                        StepHistory.refresh(applicationContext) { result.success(it) }
+                    } else {
+                        result.success(emptyMap<String, Int>())
+                    }
+                }
                 "isStepCounterAvailable" -> {
                     result.success(stepCounterSensor != null)
                 }

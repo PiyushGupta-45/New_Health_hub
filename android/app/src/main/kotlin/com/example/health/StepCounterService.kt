@@ -87,23 +87,25 @@ class StepCounterService : Service(), SensorEventListener {
         when (event?.sensor?.type) {
             Sensor.TYPE_STEP_COUNTER -> {
                 val newCount = event.values[0].toInt()
-                if (newCount > 0) {
+                if (newCount >= 0) {
                     val today = todayKey()
                     val previousDate = prefs.getString(PREF_DAY_START_DATE, null)
-                    var dayStartCount = prefs.getInt(PREF_DAY_START_COUNT, 0)
-
-                    if (previousDate == null || previousDate != today) {
-                        // Day rollover: anchor to the first reading seen today.
-                        dayStartCount = newCount
-                    } else if (dayStartCount <= 0) {
-                        dayStartCount = newCount
+                    val previous = prefs.getInt(PREF_LAST_STEP_COUNT, newCount)
+                    val saved = prefs.getInt(PREF_TODAY_STEPS, 0)
+                    val editor = prefs.edit()
+                    if (previousDate != null && previousDate != today) {
+                        editor.putInt("daily_$previousDate", saved)
                     }
-
-                    val todaySteps = (newCount - dayStartCount).coerceAtLeast(0)
-                    prefs.edit()
+                    // A reboot resets the cumulative sensor, not the day's saved total.
+                    val delta = if (newCount < previous) newCount else newCount - previous
+                    val todaySteps = if (previousDate == today) {
+                        maxOf(saved + delta, prefs.getInt("recorded_$today", 0))
+                    } else {
+                        prefs.getInt("recorded_$today", 0)
+                    }
+                    editor
                         .putInt(PREF_LAST_STEP_COUNT, newCount)
                         .putString(PREF_DAY_START_DATE, today)
-                        .putInt(PREF_DAY_START_COUNT, dayStartCount)
                         .putInt(PREF_TODAY_STEPS, todaySteps)
                         .apply()
                 }
@@ -263,7 +265,6 @@ class StepCounterService : Service(), SensorEventListener {
         private const val PREFS_NAME = "step_counter_prefs"
         private const val PREF_LAST_STEP_COUNT = "last_step_count"
         private const val PREF_DAY_START_DATE = "day_start_date"
-        private const val PREF_DAY_START_COUNT = "day_start_count"
         private const val PREF_TODAY_STEPS = "today_steps"
 
         const val ACTION_START = "com.example.health.action.START_STEP_SERVICE"
@@ -277,12 +278,14 @@ class StepCounterService : Service(), SensorEventListener {
 
         fun readTodaySteps(context: Context): Int {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val storedDate = prefs.getString(PREF_DAY_START_DATE, null)
             val today = todayKey()
-            if (storedDate == today) {
-                return prefs.getInt(PREF_TODAY_STEPS, 0).coerceAtLeast(0)
-            }
-            return 0
+            return maxOf(readDay(context, today), prefs.getInt("recorded_$today", 0))
+        }
+
+        fun readDay(context: Context, day: String): Int {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val key = if (prefs.getString(PREF_DAY_START_DATE, null) == day) PREF_TODAY_STEPS else "daily_$day"
+            return prefs.getInt(key, 0)
         }
 
         fun incrementTodaySteps(context: Context): Int {
@@ -297,7 +300,11 @@ class StepCounterService : Service(), SensorEventListener {
                 }
 
             val nextTodaySteps = currentTodaySteps + 1
-            prefs.edit()
+            val editor = prefs.edit()
+            if (storedDate != null && storedDate != today) {
+                editor.putInt("daily_$storedDate", prefs.getInt(PREF_TODAY_STEPS, 0))
+            }
+            editor
                 .putString(PREF_DAY_START_DATE, today)
                 .putInt(PREF_TODAY_STEPS, nextTodaySteps)
                 .apply()

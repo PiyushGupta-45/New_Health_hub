@@ -34,6 +34,36 @@ class StepsSyncService {
     await prefs.remove('user_data');
   }
 
+  Future<void> syncCompletedDays(Map<String, int> days, DateTime now) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = await getAuthToken();
+    if (token == null || token.isEmpty) return;
+    final user = jsonDecode(prefs.getString('user_data') ?? '{}');
+    final id = user['id'] ?? user['_id'];
+    if (id == null) return;
+    final today = DateTime(now.year, now.month, now.day);
+    if (prefs.getString('step_history_owner') != id) {
+      await prefs.setString('step_history_since', today.toIso8601String());
+      await prefs.setString('step_history_owner', id.toString());
+    }
+    final since = DateTime.parse(prefs.getString('step_history_since')!);
+    for (final entry in days.entries) {
+      final day = DateTime.parse(entry.key);
+      if (day.isBefore(since) || !day.isBefore(today) || entry.value <= 0) {
+        continue;
+      }
+      final key = 'uploaded_steps_${id}_${entry.key}';
+      if ((prefs.getInt(key) ?? 0) >= entry.value) continue;
+      if (await getAuthToken() != token) return;
+      final result = await storeSteps(
+        steps: entry.value,
+        date: DateTime.utc(day.year, day.month, day.day, 12),
+        source: 'Phone Sensor',
+      );
+      if (result['success'] == true) await prefs.setInt(key, entry.value);
+    }
+  }
+
   // Store daily steps to backend
   Future<Map<String, dynamic>> storeSteps({
     required int steps,
