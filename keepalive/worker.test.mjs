@@ -13,7 +13,8 @@ test('one IST day sends exactly 270 health checks at four-minute intervals', asy
   const midnight = Date.parse('2026-12-20T00:00:00+05:30');
   let now = midnight;
   t.mock.method(Date, 'now', () => now);
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.redirect, 'manual');
     assert.equal(url, 'https://new-health-hub.onrender.com/api/health');
     sent.push((now - midnight) / 60000);
     return Response.json({ status: 'OK' });
@@ -39,4 +40,16 @@ test('failed responses are logged and fail the scheduled run', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
   await assert.rejects(worker.scheduled({ scheduledTime: now, noRetry() {} }));
   assert.match(errors.mock.calls[0].arguments[0], /HTTP 503 .*FAILED/);
+});
+
+test('redirects report the original HTTP status without following them', async t => {
+  const now = Date.parse('2026-12-20T12:56:38+05:30');
+  t.mock.method(Date, 'now', () => now);
+  const errors = t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    assert.equal(options.redirect, 'manual');
+    return Response.redirect('https://example.org/', 302);
+  });
+  await assert.rejects(worker.scheduled({ scheduledTime: now, noRetry() {} }));
+  assert.match(errors.mock.calls[0].arguments[0], /HTTP 302 .*FAILED/);
 });

@@ -16,7 +16,7 @@ export default {
     let status = 'No response';
     try {
       const response = await fetch('https://new-health-hub.onrender.com/api/health', {
-        redirect: 'error',
+        redirect: 'manual',
         signal: AbortSignal.timeout(90000),
         cf: { cacheTtl: 0 },
       });
